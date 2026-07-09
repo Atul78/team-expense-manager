@@ -1,36 +1,39 @@
-const path = require('path');
-const Database = require('better-sqlite3');
+const { Pool } = require("pg");
 
-const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data.sqlite');
-const db = new Database(DB_PATH);
+const connectionString = process.env.DATABASE_URL;
 
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+if (!connectionString) {
+  throw new Error("DATABASE_URL environment variable is required");
+}
 
-// --- Schema ---
-// categories: a lookup table. monthly_budget is optional (NULL = no budget set).
-// expenses: each row references a category via a foreign key.
-// ON DELETE RESTRICT: see README/NOTES for the reasoning on category deletion.
-db.exec(`
-  CREATE TABLE IF NOT EXISTS categories (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
-    monthly_budget REAL CHECK (monthly_budget IS NULL OR monthly_budget > 0),
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
+const pool = new Pool({
+  connectionString,
+  ssl: connectionString.includes("localhost")
+    ? false
+    : { rejectUnauthorized: false },
+});
 
-  CREATE TABLE IF NOT EXISTS expenses (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    amount REAL NOT NULL CHECK (amount > 0),
-    description TEXT NOT NULL,
-    category_id INTEGER NOT NULL,
-    date TEXT NOT NULL, -- ISO date string YYYY-MM-DD
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT
-  );
+async function initSchema() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS categories (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      monthly_budget NUMERIC CHECK (monthly_budget IS NULL OR monthly_budget > 0),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
 
-  CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category_id);
-  CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date);
-`);
+    CREATE TABLE IF NOT EXISTS expenses (
+      id SERIAL PRIMARY KEY,
+      amount NUMERIC NOT NULL CHECK (amount > 0),
+      description TEXT NOT NULL,
+      category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+      date DATE NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
 
-module.exports = db;
+    CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category_id);
+    CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date);
+  `);
+}
+
+module.exports = { pool, initSchema };

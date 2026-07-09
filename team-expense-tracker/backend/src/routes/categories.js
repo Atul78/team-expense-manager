@@ -1,75 +1,102 @@
-const express = require('express');
-const db = require('../db');
-const { validateCategoryPayload } = require('../validation');
+// backend/src/routes/categories.js — full contents
+const express = require("express");
+const { pool } = require("../db");
+const { validateCategoryPayload } = require("../validation");
 
 const router = express.Router();
 
-// GET /api/categories - list all categories
-router.get('/', (req, res) => {
-  const categories = db.prepare('SELECT * FROM categories ORDER BY name ASC').all();
-  res.json(categories);
+router.get("/", async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      "SELECT * FROM categories ORDER BY name ASC",
+    );
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
 });
 
-// POST /api/categories - create a category
-router.post('/', (req, res) => {
+router.post("/", async (req, res, next) => {
   const { errors, value } = validateCategoryPayload(req.body);
   if (errors.length) return res.status(400).json({ errors });
 
   try {
-    const stmt = db.prepare('INSERT INTO categories (name, monthly_budget) VALUES (?, ?)');
-    const info = stmt.run(value.name, value.monthly_budget ?? null);
-    const created = db.prepare('SELECT * FROM categories WHERE id = ?').get(info.lastInsertRowid);
-    res.status(201).json(created);
+    const { rows } = await pool.query(
+      "INSERT INTO categories (name, monthly_budget) VALUES ($1, $2) RETURNING *",
+      [value.name, value.monthly_budget ?? null],
+    );
+    res.status(201).json(rows[0]);
   } catch (err) {
-    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-      return res.status(409).json({ errors: ['a category with this name already exists'] });
+    if (err.code === "23505") {
+      return res
+        .status(409)
+        .json({ errors: ["a category with this name already exists"] });
     }
-    throw err;
+    next(err);
   }
 });
 
-// PUT /api/categories/:id - update a category (e.g. change budget)
-router.put('/:id', (req, res) => {
+router.put("/:id", async (req, res, next) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM categories WHERE id = ?').get(id);
-  if (!existing) return res.status(404).json({ errors: ['category not found'] });
-
-  const { errors, value } = validateCategoryPayload(req.body, { partial: true });
-  if (errors.length) return res.status(400).json({ errors });
-
-  const merged = { ...existing, ...value };
   try {
-    db.prepare('UPDATE categories SET name = ?, monthly_budget = ? WHERE id = ?')
-      .run(merged.name, merged.monthly_budget, id);
-    res.json(db.prepare('SELECT * FROM categories WHERE id = ?').get(id));
+    const existingRes = await pool.query(
+      "SELECT * FROM categories WHERE id = $1",
+      [id],
+    );
+    const existing = existingRes.rows[0];
+    if (!existing)
+      return res.status(404).json({ errors: ["category not found"] });
+
+    const { errors, value } = validateCategoryPayload(req.body, {
+      partial: true,
+    });
+    if (errors.length) return res.status(400).json({ errors });
+
+    const merged = { ...existing, ...value };
+    const { rows } = await pool.query(
+      "UPDATE categories SET name = $1, monthly_budget = $2 WHERE id = $3 RETURNING *",
+      [merged.name, merged.monthly_budget, id],
+    );
+    res.json(rows[0]);
   } catch (err) {
-    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-      return res.status(409).json({ errors: ['a category with this name already exists'] });
+    if (err.code === "23505") {
+      return res
+        .status(409)
+        .json({ errors: ["a category with this name already exists"] });
     }
-    throw err;
+    next(err);
   }
 });
 
-// DELETE /api/categories/:id
-// Deliberate choice: if the category still has expenses attached, refuse to delete
-// (SQLite FK ON DELETE RESTRICT enforces this at the DB layer too). This avoids
-// silently orphaning or deleting financial records. The client is told exactly
-// how many expenses are blocking the deletion so they can reassign/delete them first.
-router.delete('/:id', (req, res) => {
+router.delete("/:id", async (req, res, next) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM categories WHERE id = ?').get(id);
-  if (!existing) return res.status(404).json({ errors: ['category not found'] });
+  try {
+    const existingRes = await pool.query(
+      "SELECT id FROM categories WHERE id = $1",
+      [id],
+    );
+    if (!existingRes.rows[0])
+      return res.status(404).json({ errors: ["category not found"] });
 
-  const { count } = db.prepare('SELECT COUNT(*) as count FROM expenses WHERE category_id = ?').get(id);
-  if (count > 0) {
-    return res.status(409).json({
-      errors: [`cannot delete category: ${count} expense(s) still reference it`],
-      expenseCount: count,
-    });
+    const countRes = await pool.query(
+      "SELECT COUNT(*)::int as count FROM expenses WHERE category_id = $1",
+      [id],
+    );
+    const count = countRes.rows[0].count;
+    if (count > 0) {
+      return res.status(409).json({
+        errors: [
+          `cannot delete category: ${count} expense(s) still reference it`,
+        ],
+        expenseCount: count,
+      });
+    }
+
+    await pool.query("DELETE FROM categories WHERE id = $1", [id]);
+    res.status(204).send();
+  } catch (err) {
+    next(err);
   }
-
-  db.prepare('DELETE FROM categories WHERE id = ?').run(id);
-  res.status(204).send();
 });
 
 module.exports = router;
