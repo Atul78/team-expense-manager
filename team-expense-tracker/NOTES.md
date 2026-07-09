@@ -5,8 +5,8 @@
 **Decision: deletion is blocked (409 Conflict) if the category still has any expenses
 attached.** This is enforced twice:
 
-1. At the API layer (`DELETE /api/categories/:id` checks `COUNT(*)` first and returns a
-   clear error with the number of blocking expenses).
+1. At the API layer (`DELETE /api/categories/:id` checks the expense count first and
+   returns a clear error with the number of blocking expenses).
 2. At the database layer, via `FOREIGN KEY ... ON DELETE RESTRICT` on
    `expenses.category_id`, so this holds even if something bypasses the API.
 
@@ -58,26 +58,55 @@ without re-requiring every field). Specifically rejected: non-numeric or non-pos
 amounts, missing/empty descriptions, missing or non-existent `category_id`, and
 malformed or logically-invalid dates (e.g. `2026-02-30` is caught, not just wrong
 format). The frontend also does basic HTML5 validation (`required`, `min`), but that's
-just UX — the server is the actual gate, and I confirmed this by hitting the API
-directly with curl during development (see the negative-amount test in the README).
+just UX — the server is the actual gate, confirmed by hitting the API directly with curl
+during development (negative-amount and missing-field cases both correctly rejected).
+
+## Why Postgres instead of SQLite (and what that changeover taught me)
+
+I originally built this against SQLite (`better-sqlite3`) for zero-setup local
+development — no server to install, the whole schema lives in one file. That's what the
+assignment's "SQLite or Postgres, your choice" was aiming at for local dev speed.
+
+When deploying, I hit a real constraint: Render's free web service tier has an ephemeral
+filesystem. Any local file — including a SQLite database — gets wiped on every redeploy,
+every restart, *and* on the automatic spin-down that happens after 15 minutes of
+inactivity. That's fine for local development but means the deployed demo's data would
+silently disappear any time it sat idle, which is a bad experience for anyone opening
+the link unannounced (e.g. exactly the situation of an interviewer clicking a link on
+their own time). So for deployment I switched the backend to PostgreSQL, using Render's
+free managed Postgres instance, which isn't tied to the web service's disk.
+
+The switch mostly meant: swapping `better-sqlite3`'s synchronous API for `pg`'s
+async/await `Pool.query()` calls, using `$1, $2, ...` placeholders instead of `?`, and
+`SERIAL`/`NUMERIC` instead of SQLite's `AUTOINCREMENT`/`REAL`. One bug that came out of
+this switch and is worth knowing cold: the `pg` driver returns `NUMERIC` columns as
+**strings**, not numbers (to avoid silent floating-point precision loss on money
+values). I had to explicitly `Number(...)` those fields in each route before sending
+JSON to the frontend — missing this on the categories route caused a
+`.toFixed is not a function` crash in the UI, which was a good reminder that DB driver
+type behavior isn't something to assume matches your source data types.
 
 ## What I'd do with more time
 
 - Reassign-then-delete flow for categories, mentioned above.
 - Sorting controls on the expense list (currently fixed to date DESC).
-- Basic tests (I hand-tested the API with curl during development, but there's no
-  automated test suite here — with more time I'd add integration tests for the
-  validation edge cases and the category-delete guard specifically, since those are the
-  parts most likely to regress silently).
-- Currency formatting/locale handling — amounts are stored as plain `REAL` and displayed
-  with a hardcoded `$`; a real multi-currency team would need more here.
+- Automated tests — I hand-tested the API with curl and manual UI runs during
+  development, but there's no automated test suite here. With more time I'd add
+  integration tests for the validation edge cases and the category-delete guard
+  specifically, since those are the parts most likely to regress silently.
+- A "keep-warm" ping or move to a paid tier to avoid Render's free-tier spin-down
+  affecting demo reliability, and/or a visible "waking up the server..." loading state
+  in the frontend so a cold start doesn't look like a broken page.
+- Currency formatting/locale handling — amounts are stored as plain `NUMERIC` and
+  displayed with a hardcoded `$`; a real multi-currency team would need more here.
 - Optimistic UI updates instead of refetch-on-every-mutation (kept simple/predictable
   for this exercise).
 
 ## AI tool use
 
 Built with the help of Claude (Anthropic) for scaffolding the Express routes, the React
-components, and this documentation. I reviewed and adjusted the generated code myself,
-in particular the category-deletion behavior and the SQL aggregation query, since those
-were the parts the assignment specifically called out as places to make a deliberate
-choice — I want to be able to explain and defend both in the follow-up call.
+components, the SQLite→Postgres migration, and this documentation. I reviewed and
+adjusted the generated code myself, in particular the category-deletion behavior and the
+SQL aggregation query, since those were the parts the assignment specifically called out
+as places to make a deliberate choice — I want to be able to explain and defend both (and
+the Postgres migration reasoning) in the follow-up call.
