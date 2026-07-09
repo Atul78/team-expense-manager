@@ -5,12 +5,22 @@ const { validateCategoryPayload } = require("../validation");
 
 const router = express.Router();
 
+// pg returns NUMERIC columns as strings (to avoid float precision loss) —
+// convert monthly_budget back to a JS number (or null) before sending to the client.
+function serializeCategory(row) {
+  return {
+    ...row,
+    monthly_budget:
+      row.monthly_budget != null ? Number(row.monthly_budget) : null,
+  };
+}
+
 router.get("/", async (req, res, next) => {
   try {
     const { rows } = await pool.query(
       "SELECT * FROM categories ORDER BY name ASC",
     );
-    res.json(rows);
+    res.json(rows.map(serializeCategory));
   } catch (err) {
     next(err);
   }
@@ -25,7 +35,7 @@ router.post("/", async (req, res, next) => {
       "INSERT INTO categories (name, monthly_budget) VALUES ($1, $2) RETURNING *",
       [value.name, value.monthly_budget ?? null],
     );
-    res.status(201).json(rows[0]);
+    res.status(201).json(serializeCategory(rows[0]));
   } catch (err) {
     if (err.code === "23505") {
       return res
@@ -57,7 +67,7 @@ router.put("/:id", async (req, res, next) => {
       "UPDATE categories SET name = $1, monthly_budget = $2 WHERE id = $3 RETURNING *",
       [merged.name, merged.monthly_budget, id],
     );
-    res.json(rows[0]);
+    res.json(serializeCategory(rows[0]));
   } catch (err) {
     if (err.code === "23505") {
       return res
